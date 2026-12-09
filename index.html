@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>UFQ</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #f6f7f9);
+    --fg: var(--tg-theme-text-color, #14213d);
+    --muted: var(--tg-theme-hint-color, #6b7280);
+    --accent: var(--tg-theme-button-color, #1f4fd8);
+    --accent-fg: var(--tg-theme-button-text-color, #ffffff);
+    --line: color-mix(in srgb, var(--fg) 18%, transparent);
+    --danger: #c2410c;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: 24px 24px max(32px, env(safe-area-inset-bottom));
+  }
+  .mark { font-size: 64px; font-weight: 700; letter-spacing: -0.04em; line-height: 1; margin: 0; }
+  .horizon { height: 2px; background: var(--accent); margin: 14px 0 6px; border: 0; }
+  .tagline { color: var(--muted); margin: 0 0 32px; }
+  section[hidden] { display: none; }
+  label { display: block; font-weight: 600; margin-bottom: 8px; }
+  input {
+    width: 100%; padding: 14px; font: inherit; color: var(--fg);
+    background: transparent; border: 1px solid var(--line); border-radius: 8px;
+  }
+  input:focus-visible, button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button {
+    width: 100%; margin-top: 12px; padding: 14px; font: inherit; font-weight: 600;
+    background: var(--accent); color: var(--accent-fg); border: 0; border-radius: 8px; cursor: pointer;
+  }
+  button.quiet { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+  button:disabled { opacity: .6; }
+  .hint { color: var(--muted); margin: 0 0 16px; }
+  .error { color: var(--danger); min-height: 1.5em; margin: 12px 0 0; }
+  .error a { color: inherit; font-weight: 600; }
+</style>
+</head>
+<body>
+  <h1 class="mark">UFQ</h1>
+  <hr class="horizon">
+  <p class="tagline">Elektronika auksioni</p>
+
+  <section id="step-phone">
+    <label for="phone">Telefon raqamingiz</label>
+    <input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+998 90 123 45 67">
+    <button id="send-code" type="button">Kod yuborish</button>
+  </section>
+
+  <section id="step-code" hidden>
+    <p class="hint">Kod Telegramdagi UFQ botiga yuborildi.</p>
+    <label for="code">6 xonali kod</label>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
+    <button id="verify" type="button">Kirish</button>
+    <button id="back" class="quiet" type="button">Raqamni o'zgartirish</button>
+  </section>
+
+  <section id="step-home" hidden>
+    <p id="hello" class="hint"></p>
+    <button id="logout" class="quiet" type="button">Chiqish</button>
+  </section>
+
+  <p class="error" id="error" role="alert"></p>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const steps = ["step-phone", "step-code", "step-home"];
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { tg.ready(); tg.expand(); }
+
+  let phone = "";
+
+  function show(id) { steps.forEach((s) => { $(s).hidden = s !== id; }); }
+  function setError(text, link) {
+    const el = $("error");
+    el.textContent = text || "";
+    if (link) {
+      el.append(" ");
+      const a = document.createElement("a");
+      a.href = link; a.textContent = "Botni ochish";
+      a.addEventListener("click", (e) => {
+        if (tg) { e.preventDefault(); tg.openTelegramLink(link); }
+      });
+      el.append(a);
+    }
+  }
+  function store(token) {
+    try { token ? localStorage.setItem("ufq_token", token) : localStorage.removeItem("ufq_token"); } catch (_) {}
+  }
+  function stored() {
+    try { return localStorage.getItem("ufq_token"); } catch (_) { return null; }
+  }
+
+  async function api(path, body, token) {
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = "Bearer " + token;
+    const res = await fetch(path, { method: body ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : undefined });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { const err = new Error("api"); err.detail = data.detail; throw err; }
+    return data;
+  }
+  function explain(err) {
+    const d = err.detail;
+    if (typeof d === "string") return [d, null];
+    if (d && d.message) return [d.message, d.bot_url || null];
+    return ["Xatolik yuz berdi. Qayta urinib ko'ring.", null];
+  }
+  async function run(button, fn) {
+    button.disabled = true; setError("");
+    try { await fn(); } catch (err) { const [m, l] = explain(err); setError(m, l); }
+    finally { button.disabled = false; }
+  }
+
+  function showHome(user) {
+    $("hello").textContent = (user.first_name || "Xush kelibsiz") + ", siz " + user.phone + " raqami bilan kirdingiz.";
+    show("step-home");
+  }
+
+  $("send-code").addEventListener("click", () => run($("send-code"), async () => {
+    phone = $("phone").value.trim();
+    await api("/api/auth/request-code", { phone });
+    show("step-code"); $("code").focus();
+  }));
+
+  $("verify").addEventListener("click", () => run($("verify"), async () => {
+    const data = await api("/api/auth/verify-code", { phone, code: $("code").value });
+    store(data.token); $("code").value = ""; showHome(data.user);
+  }));
+
+  $("back").addEventListener("click", () => { setError(""); show("step-phone"); });
+
+  $("logout").addEventListener("click", () => run($("logout"), async () => {
+    const token = stored();
+    if (token) await fetch("/api/auth/logout", { method: "POST", headers: { Authorization: "Bearer " + token } });
+    store(null); show("step-phone");
+  }));
+
+  (async () => {
+    const token = stored();
+    if (!token) return show("step-phone");
+    try { showHome(await api("/api/auth/me", null, token)); }
+    catch (_) { store(null); show("step-phone"); }
+  })();
+</script>
+</body>
+</html>
